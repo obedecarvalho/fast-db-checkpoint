@@ -47,9 +47,45 @@ func TestTableDisplayAndContextualHelp(t *testing.T) {
 		t.Fatal("dica de exclusão exibida no painel de tabelas")
 	}
 	m.focus = 1
+	m.checkpoints = []checkpoint{{ID: "cp_teste"}}
+	m.checkpointCursor = 1
 	if !strings.Contains(m.View(), "d: excluir") {
 		t.Fatal("dica de exclusão ausente no painel de checkpoints")
 	}
+}
+
+func TestContextualHelpByApplicationState(t *testing.T) {
+	m := newModel(nil, "test")
+	m.width = 160
+	check := func(want, absent string) {
+		t.Helper()
+		lines := strings.Split(m.View(), "\n")
+		help := lines[len(lines)-2]
+		if !strings.Contains(help, want) || (absent != "" && strings.Contains(help, absent)) {
+			t.Fatalf("legenda %q: esperado %q, proibido %q", help, want, absent)
+		}
+	}
+	m.focus = 2
+	check("Tab/Shift+Tab: painel", "filtros")
+	m.focus, m.hasTable = 1, true
+	check("Enter: selecionar", "d: excluir")
+	m.checkpoints = []checkpoint{{ID: "cp"}}
+	m.checkpointCursor = 1
+	check("d: excluir", "Esc: voltar")
+	m.source = &m.checkpoints[0]
+	check("Esc: voltar", "d: excluir")
+	m.comp = &comparison{}
+	check("Esc: voltar", "Enter: selecionar")
+	m.focus = 2
+	check("z: zoom", "z: restaurar")
+	m.resultsZoom = true
+	check("z: restaurar", "Tab: painel")
+	m.focus, m.resultsZoom, m.searchingTables = 0, false, true
+	check("Enter: confirmar", "q: sair")
+	m.searchingTables, m.confirming = false, true
+	check("s: excluir", "Enter: selecionar")
+	m.confirming, m.busy = false, true
+	check("Esc/Ctrl+C: cancelar", "q: sair")
 }
 
 func TestFilterTablesWithCheckpoints(t *testing.T) {
@@ -228,26 +264,63 @@ func TestCountsAndCheckpointList(t *testing.T) {
 	}
 }
 
-func TestDestinationExcludesSource(t *testing.T) {
+func TestDestinationShowsDisabledSource(t *testing.T) {
 	m := newModel(nil, "test")
 	m.hasTable, m.focus = true, 1
 	m.checkpoints = []checkpoint{{ID: "cp_first"}, {ID: "cp_source"}, {ID: "cp_last"}}
 	m.checkpointCursor = 2
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = updated.(model)
-	dest := m.destinations()
-	if len(dest) != 2 || dest[0].ID != "cp_first" || dest[1].ID != "cp_last" {
-		t.Fatalf("destinos: %+v", dest)
-	}
 	view := m.View()
-	if strings.Count(view, "cp_source") != 1 || !strings.Contains(view, "cp_first") || !strings.Contains(view, "cp_last") {
+	if strings.Count(view, "cp_source") != 2 || strings.Contains(view, "origem indisponível") || !strings.Contains(view, "cp_first") || !strings.Contains(view, "cp_last") {
 		t.Fatal(view)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(model)
+	if m.checkpointCursor != 3 {
+		t.Fatal("navegação não pulou a origem")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m = updated.(model)
+	if m.checkpointCursor != 1 {
+		t.Fatal("navegação reversa não pulou a origem")
+	}
+	m.checkpointCursor = 2 // Proteção adicional contra seleção direta da origem.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(model)
+	if cmd != nil || m.busy || m.source == nil || m.comp != nil {
+		t.Fatal("origem foi aceita como destino")
 	}
 	for i := 0; i < 4; i++ {
 		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 		m = updated.(model)
 	}
-	if m.checkpointCursor != 2 {
+	if m.checkpointCursor != 3 {
 		t.Fatalf("cursor: %d", m.checkpointCursor)
+	}
+}
+
+func TestDestinationNavigationSkipsSourceAtEnds(t *testing.T) {
+	for _, source := range []int{0, 1} {
+		m := newModel(nil, "test")
+		m.hasTable, m.focus = true, 1
+		m.checkpoints = []checkpoint{{ID: "first"}, {ID: "last"}}
+		m.source = &m.checkpoints[source]
+		for i := 0; i < 4; i++ {
+			updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+			m = updated.(model)
+		}
+		if m.checkpointCursor != 2-source {
+			t.Fatalf("origem %d: cursor %d", source, m.checkpointCursor)
+		}
+		for i := 0; i < 4; i++ {
+			updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyUp})
+			m = updated.(model)
+		}
+		if m.checkpointCursor != 0 {
+			t.Fatalf("origem %d: cursor %d", source, m.checkpointCursor)
+		}
 	}
 }

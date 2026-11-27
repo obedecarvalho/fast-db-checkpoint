@@ -153,15 +153,6 @@ func fuzzyMatch(value, query string) bool {
 	}
 	return index == len(queryRunes)
 }
-func (m model) destinations() []checkpoint {
-	var result []checkpoint
-	for _, c := range m.checkpoints {
-		if m.source == nil || c.ID != m.source.ID {
-			result = append(result, c)
-		}
-	}
-	return result
-}
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -330,17 +321,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			length := len(m.checkpoints) + 1
-			if m.source != nil {
-				length = len(m.destinations()) + 1
-			}
 			switch key {
 			case "up", "k":
 				if m.checkpointCursor > 0 {
 					m.checkpointCursor--
+					if m.source != nil && m.checkpointCursor > 0 && m.checkpoints[m.checkpointCursor-1].ID == m.source.ID {
+						m.checkpointCursor--
+					}
 				}
 			case "down", "j":
 				if m.checkpointCursor < length-1 {
-					m.checkpointCursor++
+					next := m.checkpointCursor + 1
+					if m.source != nil && m.checkpoints[next-1].ID == m.source.ID {
+						next++
+					}
+					if next < length {
+						m.checkpointCursor = next
+					}
 				}
 			case "d":
 				if m.source == nil && m.checkpointCursor > 0 && m.checkpointCursor <= len(m.checkpoints) {
@@ -362,7 +359,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				var dest *checkpoint
 				if m.checkpointCursor > 0 {
-					c := m.destinations()[m.checkpointCursor-1]
+					c := m.checkpoints[m.checkpointCursor-1]
+					if c.ID == m.source.ID {
+						break
+					}
 					dest = &c
 				}
 				a := *m.source
@@ -501,8 +501,12 @@ func (m model) View() string {
 				mid = append(mid, checkpointMetadata("Destino", m.destinationCheckpoint)...)
 			} else {
 				mid = append(mid, "Escolha o destino (Enter)", cursor(0, m.checkpointCursor)+"Estado atual")
-				for i, c := range m.destinations() {
-					mid = append(mid, cursor(i+1, m.checkpointCursor)+c.Created.Local().Format("2006-01-02 15:04:05")+" "+c.ID)
+				for i, c := range m.checkpoints {
+					line := cursor(i+1, m.checkpointCursor) + c.Created.Local().Format("2006-01-02 15:04:05") + " " + c.ID
+					if c.ID == m.source.ID {
+						line = lipgloss.NewStyle().Faint(true).Render(line)
+					}
+					mid = append(mid, line)
 				}
 			}
 		}
@@ -571,21 +575,43 @@ func (m model) View() string {
 	} else {
 		body = lipgloss.JoinHorizontal(lipgloss.Top, panel("Schemas / tabelas", left, widths[0], m.focus == 0), panel("Checkpoints", mid, widths[1], m.focus == 1), panel("Resultados", right, widths[2], m.focus == 2))
 	}
-	help := "Tab: painel · ↑/↓: navegar · Enter: selecionar · Esc: voltar · q: sair"
-	if m.focus == 0 {
+	help := "Tab/Shift+Tab: painel · q: sair"
+	switch {
+	case m.busy:
+		help = "Esc/Ctrl+C: cancelar operação"
+	case m.searchingTables:
+		help = "Digite para buscar · Enter: confirmar · Esc: limpar · Backspace: apagar"
+	case m.confirming:
+		help = "s: excluir · n/Esc: cancelar · q: sair"
+	case m.focus == 0:
 		filter := "com checkpoint"
 		if m.checkpointTablesOnly {
 			filter = "todas as tabelas"
 		}
-		help = "Tab: painel · ↑/↓: navegar · Enter: selecionar · /: buscar · c: " + filter + " · q: sair"
-	}
-	if m.focus == 1 {
-		help = "Tab: painel · ↑/↓: navegar · Enter: selecionar · d: excluir · Esc: voltar · q: sair"
-	}
-	if m.focus == 2 {
-		help = "z: zoom · Tab: painel · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar"
+		help = "↑/↓: navegar · Enter: selecionar · /: buscar · c: " + filter
+		if m.tableSearch != "" {
+			help += " · Esc: limpar busca"
+		}
+		help += " · Tab: painel · q: sair"
+	case m.focus == 1 && m.hasTable && m.comp == nil:
+		help = "↑/↓: navegar · Enter: selecionar"
+		if m.source != nil && m.checkpointCursor > 0 && m.checkpointCursor <= len(m.checkpoints) && m.checkpoints[m.checkpointCursor-1].ID == m.source.ID {
+			help = "↑/↓: navegar · origem indisponível como destino"
+		}
+		if m.source == nil {
+			if m.checkpointCursor > 0 && m.checkpointCursor <= len(m.checkpoints) {
+				help += " · d: excluir"
+			}
+		} else {
+			help += " · Esc: voltar"
+		}
+		help += " · Tab: painel · q: sair"
+	case m.focus == 1 && m.comp != nil:
+		help = "Esc: voltar · Tab: painel · q: sair"
+	case m.focus == 2 && m.comp != nil:
+		help = "z: zoom · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar · Tab: painel · q: sair"
 		if m.resultsZoom {
-			help = "z: restaurar · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar"
+			help = "z: restaurar · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar · q: sair"
 		}
 	}
 	status := m.message
