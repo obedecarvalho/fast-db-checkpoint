@@ -36,6 +36,9 @@ type model struct {
 	tables                []table
 	counts                map[table]int64
 	openTables            map[string]bool
+	checkpointTablesOnly  bool
+	tableSearch           string
+	searchingTables       bool
 	tableCursor           int
 	selected              table
 	hasTable              bool
@@ -119,16 +122,34 @@ func (m *model) closeComparison() {
 func (m model) entries() []listEntry {
 	var entries []listEntry
 	last := ""
+	hasSchema := false
 	for i, t := range m.tables {
-		if i == 0 || t.Schema != last {
+		if m.checkpointTablesOnly && m.counts[t] == 0 {
+			continue
+		}
+		if !fuzzyMatch(t.Schema+"."+t.Name, m.tableSearch) {
+			continue
+		}
+		if !hasSchema || t.Schema != last {
 			entries = append(entries, listEntry{kind: "schema", schema: t.Schema})
 			last = t.Schema
+			hasSchema = true
 		}
-		if m.openTables[t.Schema] {
+		if m.openTables[t.Schema] || m.tableSearch != "" {
 			entries = append(entries, listEntry{kind: "table", index: i})
 		}
 	}
 	return entries
+}
+func fuzzyMatch(value, query string) bool {
+	queryRunes := []rune(strings.ToLower(query))
+	index := 0
+	for _, r := range strings.ToLower(value) {
+		if index < len(queryRunes) && r == queryRunes[index] {
+			index++
+		}
+	}
+	return index == len(queryRunes)
 }
 func (m model) destinations() []checkpoint {
 	var result []checkpoint
@@ -169,6 +190,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			list := v.value.(checkpointList)
 			m.checkpoints, m.counts = list.checkpoints, list.counts
 			m.checkpointCursor = 0
+			if n := len(m.entries()); m.tableCursor >= n {
+				m.tableCursor = max(0, n-1)
+			}
 		case "create", "delete":
 			m.source = nil
 			return m, m.loadCheckpoints()
@@ -188,6 +212,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cancel()
 				m.message = "Cancelando..."
 			}
+			return m, nil
+		}
+		if m.searchingTables {
+			switch v.Type {
+			case tea.KeyEsc:
+				m.searchingTables = false
+				m.tableSearch = ""
+			case tea.KeyEnter:
+				m.searchingTables = false
+			case tea.KeyBackspace, tea.KeyCtrlH:
+				runes := []rune(m.tableSearch)
+				if len(runes) > 0 {
+					m.tableSearch = string(runes[:len(runes)-1])
+				}
+			case tea.KeyRunes:
+				m.tableSearch += string(v.Runes)
+			case tea.KeySpace:
+				m.tableSearch += " "
+			}
+			m.tableCursor = 0
 			return m, nil
 		}
 		if key == "ctrl+c" || key == "q" {
@@ -215,7 +259,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key == "esc" {
-			if m.focus == 1 && m.source != nil {
+			if m.focus == 0 && m.tableSearch != "" {
+				m.tableSearch = ""
+				m.tableCursor = 0
+			} else if m.focus == 1 && m.source != nil {
 				m.closeComparison()
 				m.source = nil
 				m.checkpointCursor = 0
@@ -229,6 +276,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case 0:
 			entries := m.entries()
 			switch key {
+			case "c":
+				m.checkpointTablesOnly = !m.checkpointTablesOnly
+				m.tableCursor = 0
+			case "/":
+				m.searchingTables = true
+				m.tableSearch = ""
+				m.tableCursor = 0
 			case "up", "k":
 				if m.tableCursor > 0 {
 					m.tableCursor--
@@ -243,6 +297,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				entry := entries[m.tableCursor]
 				if entry.kind == "schema" {
+					if m.tableSearch != "" {
+						break
+					}
 					if m.openTables == nil {
 						m.openTables = map[string]bool{}
 					}
@@ -395,17 +452,20 @@ func (m model) View() string {
 	var left, mid, right []string
 	for i, e := range m.entries() {
 		if e.kind == "schema" {
-			left = append(left, cursor(i, m.tableCursor)+accordion(m.openTables[e.schema])+" "+e.schema)
+			left = append(left, cursor(i, m.tableCursor)+accordion(m.openTables[e.schema] || m.tableSearch != "")+" "+e.schema)
 		} else {
 			t := m.tables[e.index]
-			mark := ""
-			if m.hasTable && m.selected == t {
-				mark = " *"
-			}
 			prefix := cursor(i, m.tableCursor) + "  "
-			suffix := fmt.Sprintf(" (%d)%s", m.counts[t], mark)
+			suffix := ""
+			if count := m.counts[t]; count > 0 {
+				suffix = fmt.Sprintf(" (%d)", count)
+			}
 			available := max(0, widths[0]-2-ansi.StringWidth(prefix)-ansi.StringWidth(suffix))
-			left = append(left, prefix+ansi.Truncate(t.Name, available, "…")+suffix)
+			line := prefix + ansi.Truncate(t.Name, available, "…") + suffix
+			if m.hasTable && m.selected == t {
+				line = lipgloss.NewStyle().Background(lipgloss.Color("240")).Width(widths[0] - 2).Render(line)
+			}
+			left = append(left, line)
 		}
 	}
 	left = clipLines(left, m.tableCursor, height-3)
@@ -492,11 +552,27 @@ func (m model) View() string {
 		return style.Render(fit(title) + "\n" + strings.Join(lines, "\n"))
 	}
 	body := lipgloss.JoinHorizontal(lipgloss.Top, panel("Schemas / tabelas", left, widths[0], m.focus == 0), panel("Checkpoints", mid, widths[1], m.focus == 1), panel("Resultados", right, widths[2], m.focus == 2))
-	help := "Tab: painel · ↑/↓: navegar · Enter: selecionar · d: excluir · Esc: voltar · q: sair"
+	help := "Tab: painel · ↑/↓: navegar · Enter: selecionar · Esc: voltar · q: sair"
+	if m.focus == 0 {
+		filter := "com checkpoint"
+		if m.checkpointTablesOnly {
+			filter = "todas as tabelas"
+		}
+		help = "Tab: painel · ↑/↓: navegar · Enter: selecionar · /: buscar · c: " + filter + " · q: sair"
+	}
+	if m.focus == 1 {
+		help = "Tab: painel · ↑/↓: navegar · Enter: selecionar · d: excluir · Esc: voltar · q: sair"
+	}
 	if m.focus == 2 {
 		help = "Tab: painel · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar"
 	}
 	status := m.message
+	if m.tableSearch != "" || m.searchingTables {
+		status = "Busca: /" + m.tableSearch
+		if m.searchingTables {
+			status += " · Enter: confirmar · Esc: limpar"
+		}
+	}
 	if m.busy {
 		status = "Operação em andamento; Esc cancela. " + status
 	}

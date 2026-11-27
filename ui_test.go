@@ -7,6 +7,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 func TestTableCursorRemainsVisible(t *testing.T) {
@@ -21,6 +23,78 @@ func TestTableCursorRemainsVisible(t *testing.T) {
 		if view := m.View(); !strings.Contains(view, "> ") {
 			t.Fatalf("cursor %d não visível:\n%s", i, view)
 		}
+	}
+}
+
+func TestTableDisplayAndContextualHelp(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(termenv.Ascii) })
+	m := newModel(nil, "test")
+	selected := table{"alpha", "selecionada"}
+	other := table{"alpha", "outra"}
+	m.tables = []table{selected, other}
+	m.openTables = map[string]bool{"alpha": true}
+	m.counts = map[table]int64{other: 2}
+	m.hasTable, m.selected = true, selected
+	view := m.View()
+	if strings.Contains(view, "(0)") || !strings.Contains(view, "outra (2)") || strings.Contains(view, "selecionada *") {
+		t.Fatal(view)
+	}
+	if !strings.Contains(view, "\x1b[48;5;240m") {
+		t.Fatalf("tabela selecionada sem fundo destacado: %q", view)
+	}
+	if strings.Contains(view, "d: excluir") {
+		t.Fatal("dica de exclusão exibida no painel de tabelas")
+	}
+	m.focus = 1
+	if !strings.Contains(m.View(), "d: excluir") {
+		t.Fatal("dica de exclusão ausente no painel de checkpoints")
+	}
+}
+
+func TestFilterTablesWithCheckpoints(t *testing.T) {
+	m := newModel(nil, "test")
+	first := table{"alpha", "sem_checkpoint"}
+	second := table{"beta", "com_checkpoint"}
+	m.tables = []table{first, second}
+	m.counts = map[table]int64{second: 1}
+	m.openTables = map[string]bool{"alpha": true, "beta": true}
+	m.tableCursor = 3
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m = updated.(model)
+	view := m.View()
+	if strings.Contains(view, "alpha") || strings.Contains(view, "sem_checkpoint") || !strings.Contains(view, "com_checkpoint (1)") || m.tableCursor != 0 {
+		t.Fatal(view)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m = updated.(model)
+	if !strings.Contains(m.View(), "sem_checkpoint") {
+		t.Fatal("filtro não desativado")
+	}
+}
+
+func TestFuzzyTableSearch(t *testing.T) {
+	m := newModel(nil, "test")
+	m.tables = []table{{"vendas", "clientes"}, {"outro", "pedidos"}}
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune{'/'}},
+		{Type: tea.KeyRunes, Runes: []rune("VND.CLT")},
+	} {
+		updated, _ := m.Update(key)
+		m = updated.(model)
+	}
+	if view := m.View(); !strings.Contains(view, "clientes") || strings.Contains(view, "pedidos") || !strings.Contains(view, "Busca: /VND.CLT") {
+		t.Fatal(view)
+	}
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(model)
+	if m.searchingTables || m.tableSearch == "" {
+		t.Fatal("busca não confirmada")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(model)
+	if m.tableSearch != "" {
+		t.Fatal("busca não foi limpa")
 	}
 }
 
