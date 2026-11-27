@@ -1,0 +1,30 @@
+# Fast BD Checkpoint
+
+Ferramenta TUI para criar e comparar cópias de tabelas PostgreSQL em desenvolvimento. Cada checkpoint contém uma única tabela e é armazenado no schema `fast_bd_checkpoint` do próprio banco. A criação copia todos os dados e pode consumir espaço considerável.
+
+## Executar
+
+```sh
+go run . --host localhost --port 5432 --user usuario --database banco
+```
+
+A senha é solicitada sem aparecer no terminal. `--user` e `--database` são obrigatórios. A aplicação usa o comportamento de conexão padrão do driver PostgreSQL; não há configuração de SSL/TLS na interface nesta versão.
+
+O usuário precisa de permissão para criar o schema e suas tabelas, ler as tabelas de origem e criar/remover tabelas no schema da aplicação. Não execute contra um banco no qual não deseje criar esses objetos.
+
+## Navegação
+
+- Use as setas e Enter para escolher uma tabela ou listar todos os checkpoints, inclusive os de tabelas removidas.
+- Na lista da tabela, `c` cria um checkpoint. `d` exclui após confirmação. Enter escolhe o checkpoint anterior e depois o estado atual ou outro checkpoint como posterior.
+- Na comparação, `1`, `2` e `3` ativam ou desativam categorias; esquerda/direita mudam de página e cima/baixo rolam os detalhes. Esc volta; `q` sai. Esc cancela operações em andamento.
+
+Tabelas precisam ter chave primária. Mudanças na chave dos registros são apresentadas como exclusão e criação. A comparação exige a mesma estrutura e chave primária nos dois estados e operadores PostgreSQL apropriados para igualdade e ordenação. Alterações em `NULL` são consideradas. A tela de resultados mantém uma transação de leitura aberta para garantir consistência até ser fechada. A associação da origem usa apenas schema e nome.
+
+## Testes
+
+```sh
+go test ./...
+CHECKPOINT_TEST_DATABASE_URL='postgres://usuario:senha@localhost:5432/banco_teste' go test ./...
+```
+
+Os testes de integração criam objetos no banco informado; utilize exclusivamente um banco de testes descartável.

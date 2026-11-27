@@ -1,0 +1,2 @@
+- permitir restauracao de checkpoints
+- permitir configuração de SSL/TLS na conexão
