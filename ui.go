@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type jobResult struct {
@@ -16,83 +18,44 @@ type jobResult struct {
 	err    error
 }
 type startMsg struct{}
-type model struct {
-	db          *store
-	connection  string
-	screen      string
-	cursor      int
-	tables      []table
-	checkpoints []checkpoint
-	selected    table
-	old         checkpoint
-	target      int
-	comp        *comparison
-	page        int
-	filters     [3]bool
-	results     [3][]resultRow
-	busy        bool
-	cancel      context.CancelFunc
-	message     string
-	pending     string
-	scroll      int
-	height      int
-	openTables  map[string]bool
-	openAll     map[string]bool
+type tableList struct {
+	tables []table
+	counts map[table]int64
 }
-
+type checkpointList struct {
+	checkpoints []checkpoint
+	counts      map[table]int64
+}
 type listEntry struct {
 	kind, schema string
 	index        int
 }
-
-func (m model) entries() []listEntry {
-	var entries []listEntry
-	if m.screen == "tables" {
-		entries = append(entries, listEntry{kind: "all"})
-		last := ""
-		for i, t := range m.tables {
-			if i == 0 || t.Schema != last {
-				entries = append(entries, listEntry{kind: "schema", schema: t.Schema})
-				last = t.Schema
-			}
-			if m.openTables[t.Schema] {
-				entries = append(entries, listEntry{kind: "table", index: i})
-			}
-		}
-	} else if m.screen == "checkpoints" {
-		last := ""
-		for i, c := range m.checkpoints {
-			if m.pending == "all" {
-				if i == 0 || c.Schema != last {
-					entries = append(entries, listEntry{kind: "schema", schema: c.Schema})
-					last = c.Schema
-				}
-				if !m.openAll[c.Schema] {
-					continue
-				}
-			}
-			entries = append(entries, listEntry{kind: "checkpoint", index: i})
-		}
-	}
-	return entries
-}
-
-func (m *model) toggleSchema(schema string) {
-	if m.screen == "tables" {
-		if m.openTables == nil {
-			m.openTables = make(map[string]bool)
-		}
-		m.openTables[schema] = !m.openTables[schema]
-	} else {
-		if m.openAll == nil {
-			m.openAll = make(map[string]bool)
-		}
-		m.openAll[schema] = !m.openAll[schema]
-	}
+type model struct {
+	db                    *store
+	connection            string
+	tables                []table
+	counts                map[table]int64
+	openTables            map[string]bool
+	tableCursor           int
+	selected              table
+	hasTable              bool
+	checkpoints           []checkpoint
+	checkpointCursor      int
+	source                *checkpoint
+	destinationCheckpoint *checkpoint
+	confirming            bool
+	comp                  *comparison
+	results               [3][]resultRow
+	filters               [3]bool
+	page, scroll          int
+	focus, width, height  int
+	busy                  bool
+	cancel                context.CancelFunc
+	message               string
 }
 
 func newModel(db *store, connection string) model {
-	return model{db: db, connection: connection, screen: "tables", filters: [3]bool{true, true, true}}
+	return model{db: db, connection: connection, filters: [3]bool{true, true, true}, width: 120, height: 30}
 }
 func (m model) Init() tea.Cmd { return func() tea.Msg { return startMsg{} } }
 func (m *model) run(action string, f func(context.Context) (any, error)) tea.Cmd {
@@ -102,34 +65,84 @@ func (m *model) run(action string, f func(context.Context) (any, error)) tea.Cmd
 	return func() tea.Msg { v, err := f(ctx); return jobResult{action, v, err} }
 }
 func (m *model) loadTables() tea.Cmd {
-	return m.run("tables", func(ctx context.Context) (any, error) { return m.db.tables(ctx) })
-}
-func (m *model) loadCheckpoints(all bool) tea.Cmd {
-	return m.run("checkpoints", func(ctx context.Context) (any, error) {
-		if all {
-			return m.db.checkpoints(ctx, nil)
+	return m.run("tables", func(ctx context.Context) (any, error) {
+		tables, err := m.db.tables(ctx)
+		if err != nil {
+			return nil, err
 		}
-		return m.db.checkpoints(ctx, &m.selected)
+		counts, err := m.db.checkpointCounts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return tableList{tables, counts}, nil
+	})
+}
+func (m *model) loadCheckpoints() tea.Cmd {
+	t := m.selected
+	return m.run("checkpoints", func(ctx context.Context) (any, error) {
+		checkpoints, err := m.db.checkpoints(ctx, &t)
+		if err != nil {
+			return nil, err
+		}
+		counts, err := m.db.checkpointCounts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return checkpointList{checkpoints, counts}, nil
 	})
 }
 func (m *model) loadPage() tea.Cmd {
 	return m.run("page", func(ctx context.Context) (any, error) {
-		var r [3][]resultRow
-		for i := 0; i < 3; i++ {
+		var out [3][]resultRow
+		for i := range out {
 			if m.filters[i] {
 				rows, err := m.comp.page(ctx, i, m.page*20)
 				if err != nil {
 					return nil, err
 				}
-				r[i] = rows
+				out[i] = rows
 			}
 		}
-		return r, nil
+		return out, nil
 	})
+}
+func (m *model) closeComparison() {
+	if m.comp != nil {
+		m.comp.tx.Rollback(context.Background())
+		m.comp = nil
+	}
+	m.results = [3][]resultRow{}
+	m.page = 0
+	m.scroll = 0
+	m.destinationCheckpoint = nil
+}
+func (m model) entries() []listEntry {
+	var entries []listEntry
+	last := ""
+	for i, t := range m.tables {
+		if i == 0 || t.Schema != last {
+			entries = append(entries, listEntry{kind: "schema", schema: t.Schema})
+			last = t.Schema
+		}
+		if m.openTables[t.Schema] {
+			entries = append(entries, listEntry{kind: "table", index: i})
+		}
+	}
+	return entries
+}
+func (m model) destinations() []checkpoint {
+	var result []checkpoint
+	for _, c := range m.checkpoints {
+		if m.source == nil || c.ID != m.source.ID {
+			result = append(result, c)
+		}
+	}
+	return result
 }
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
+		m.width = v.Width
 		m.height = v.Height
 		return m, nil
 	case startMsg:
@@ -142,77 +155,163 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if v.err != nil {
 			m.message = v.err.Error()
-			if m.comp != nil && (v.action == "page") {
-				m.comp.tx.Rollback(context.Background())
-				m.comp = nil
-				m.screen = "checkpoints"
+			if v.action == "page" {
+				m.closeComparison()
 			}
 			return m, nil
 		}
 		m.message = ""
 		switch v.action {
 		case "tables":
-			m.tables = v.value.([]table)
-			m.screen = "tables"
-			m.cursor = 0
+			list := v.value.(tableList)
+			m.tables, m.counts = list.tables, list.counts
 		case "checkpoints":
-			m.checkpoints = v.value.([]checkpoint)
-			m.screen = "checkpoints"
-			m.cursor = 0
+			list := v.value.(checkpointList)
+			m.checkpoints, m.counts = list.checkpoints, list.counts
+			m.checkpointCursor = 0
 		case "create", "delete":
-			m.message = "Operação concluída."
-			return m, m.loadCheckpoints(m.pending == "all")
+			m.source = nil
+			return m, m.loadCheckpoints()
 		case "compare":
 			m.comp = v.value.(*comparison)
-			m.screen = "results"
 			m.page = 0
+			m.scroll = 0
+			m.focus = 2
 			return m, m.loadPage()
 		case "page":
 			m.results = v.value.([3][]resultRow)
 		}
 	case tea.KeyMsg:
+		key := v.String()
 		if m.busy {
-			if v.String() == "esc" || v.String() == "ctrl+c" {
+			if key == "esc" || key == "ctrl+c" {
 				m.cancel()
 				m.message = "Cancelando..."
 			}
 			return m, nil
 		}
-		if v.String() == "ctrl+c" || v.String() == "q" {
-			if m.comp != nil {
-				m.comp.tx.Rollback(context.Background())
-			}
+		if key == "ctrl+c" || key == "q" {
+			m.closeComparison()
 			return m, tea.Quit
 		}
-		if m.screen == "confirm" {
-			if v.String() == "s" {
-				c := m.old
-				m.screen = "checkpoints"
+		if m.confirming {
+			if key == "s" {
+				c := m.checkpoints[m.checkpointCursor-1]
+				m.confirming = false
+				m.closeComparison()
 				return m, m.run("delete", func(ctx context.Context) (any, error) { return nil, m.db.delete(ctx, c) })
 			}
-			if v.String() == "n" || v.String() == "esc" {
-				m.screen = "checkpoints"
+			if key == "n" || key == "esc" {
+				m.confirming = false
 			}
 			return m, nil
 		}
-		if v.String() == "esc" {
-			switch m.screen {
-			case "results":
-				m.comp.tx.Rollback(context.Background())
-				m.comp = nil
-				m.screen = "checkpoints"
-			case "target":
-				m.screen = "checkpoints"
-			case "checkpoints":
-				return m, m.loadTables()
-			case "tables":
-				return m, tea.Quit
-			}
-			m.cursor = 0
+		if key == "tab" {
+			m.focus = (m.focus + 1) % 3
 			return m, nil
 		}
-		if m.screen == "results" {
-			switch v.String() {
+		if key == "shift+tab" {
+			m.focus = (m.focus + 2) % 3
+			return m, nil
+		}
+		if key == "esc" {
+			if m.focus == 1 && m.source != nil {
+				m.closeComparison()
+				m.source = nil
+				m.checkpointCursor = 0
+			} else if m.focus == 2 && m.comp != nil {
+				m.closeComparison()
+				m.focus = 1
+			}
+			return m, nil
+		}
+		switch m.focus {
+		case 0:
+			entries := m.entries()
+			switch key {
+			case "up", "k":
+				if m.tableCursor > 0 {
+					m.tableCursor--
+				}
+			case "down", "j":
+				if m.tableCursor < len(entries)-1 {
+					m.tableCursor++
+				}
+			case "enter":
+				if m.tableCursor >= len(entries) {
+					break
+				}
+				entry := entries[m.tableCursor]
+				if entry.kind == "schema" {
+					if m.openTables == nil {
+						m.openTables = map[string]bool{}
+					}
+					m.openTables[entry.schema] = !m.openTables[entry.schema]
+				} else {
+					m.closeComparison()
+					m.selected = m.tables[entry.index]
+					m.hasTable = true
+					m.checkpoints = nil
+					m.source = nil
+					m.focus = 1
+					return m, m.loadCheckpoints()
+				}
+			}
+		case 1:
+			if !m.hasTable {
+				break
+			}
+			if m.comp != nil {
+				break
+			}
+			length := len(m.checkpoints) + 1
+			if m.source != nil {
+				length = len(m.destinations()) + 1
+			}
+			switch key {
+			case "up", "k":
+				if m.checkpointCursor > 0 {
+					m.checkpointCursor--
+				}
+			case "down", "j":
+				if m.checkpointCursor < length-1 {
+					m.checkpointCursor++
+				}
+			case "d":
+				if m.source == nil && m.checkpointCursor > 0 && m.checkpointCursor <= len(m.checkpoints) {
+					m.confirming = true
+				}
+			case "enter":
+				if m.source == nil {
+					if m.checkpointCursor == 0 {
+						m.closeComparison()
+						t := m.selected
+						return m, m.run("create", func(ctx context.Context) (any, error) { return nil, m.db.create(ctx, t) })
+					}
+					if m.checkpointCursor <= len(m.checkpoints) {
+						c := m.checkpoints[m.checkpointCursor-1]
+						m.source = &c
+						m.checkpointCursor = 0
+					}
+					break
+				}
+				var dest *checkpoint
+				if m.checkpointCursor > 0 {
+					c := m.destinations()[m.checkpointCursor-1]
+					dest = &c
+				}
+				a := *m.source
+				m.closeComparison()
+				if dest != nil {
+					m.destinationCheckpoint = dest
+				}
+				return m, m.run("compare", func(ctx context.Context) (any, error) { return m.db.compare(ctx, a, dest) })
+			}
+		case 2:
+			if m.comp == nil {
+				break
+			}
+			switch key {
 			case "up", "k":
 				if m.scroll > 0 {
 					m.scroll--
@@ -220,7 +319,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "down", "j":
 				m.scroll++
 			case "1", "2", "3":
-				i := int(v.String()[0] - '1')
+				i := int(key[0] - '1')
 				m.filters[i] = !m.filters[i]
 				m.page = 0
 				m.scroll = 0
@@ -232,7 +331,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.loadPage()
 				}
 			case "right", "l":
-				max := int64(0)
+				var max int64
 				for i, on := range m.filters {
 					if on && m.comp.counts[i] > max {
 						max = m.comp.counts[i]
@@ -244,225 +343,167 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.loadPage()
 				}
 			}
-			return m, nil
-		}
-		length := 0
-		entries := m.entries()
-		switch m.screen {
-		case "tables":
-			length = len(entries)
-		case "checkpoints":
-			length = len(entries)
-		case "target":
-			length = len(m.checkpoints) + 1
-		}
-		switch v.String() {
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-		case "down", "j":
-			if m.cursor < length-1 {
-				m.cursor++
-			}
-		case "enter":
-			switch m.screen {
-			case "tables":
-				if m.cursor >= len(entries) {
-					break
-				}
-				entry := entries[m.cursor]
-				if entry.kind == "schema" {
-					m.toggleSchema(entry.schema)
-					break
-				}
-				if entry.kind == "all" {
-					m.pending = "all"
-					return m, m.loadCheckpoints(true)
-				}
-				if entry.kind == "table" {
-					m.selected = m.tables[entry.index]
-					m.pending = "table"
-					return m, m.loadCheckpoints(false)
-				}
-			case "checkpoints":
-				if m.cursor < len(entries) {
-					entry := entries[m.cursor]
-					if entry.kind == "schema" {
-						m.toggleSchema(entry.schema)
-						break
-					}
-					m.old = m.checkpoints[entry.index]
-					m.screen = "target"
-					m.cursor = 0
-				}
-			case "target":
-				var b *checkpoint
-				if m.cursor > 0 {
-					candidate := m.checkpoints[m.cursor-1]
-					if candidate.ID == m.old.ID {
-						m.message = "Selecione outro checkpoint."
-						return m, nil
-					}
-					b = &candidate
-				}
-				a := m.old
-				return m, m.run("compare", func(ctx context.Context) (any, error) { return m.db.compare(ctx, a, b) })
-			}
-		case "c":
-			if m.screen == "checkpoints" && m.pending == "table" {
-				t := m.selected
-				return m, m.run("create", func(ctx context.Context) (any, error) { return nil, m.db.create(ctx, t) })
-			}
-		case "d":
-			if m.screen == "checkpoints" && m.cursor < len(entries) && entries[m.cursor].kind == "checkpoint" {
-				m.old = m.checkpoints[entries[m.cursor].index]
-				m.screen = "confirm"
-			}
 		}
 	}
 	return m, nil
 }
+
 func cursor(i, selected int) string {
 	if i == selected {
 		return "> "
 	}
 	return "  "
 }
-func (m model) View() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Fast BD Checkpoint — %s\n\n", m.connection)
-	if m.busy {
-		fmt.Fprintf(&b, "Operação em andamento... Esc cancela. %s\n", m.message)
-		return b.String()
-	}
-	if m.message != "" {
-		fmt.Fprintf(&b, "%s\n\n", m.message)
-	}
-	switch m.screen {
-	case "tables":
-		fmt.Fprintln(&b, "Tabelas (Enter abre schema ou seleciona, q sai)")
-		for i, entry := range m.entries() {
-			switch entry.kind {
-			case "all":
-				fmt.Fprintln(&b, cursor(i, m.cursor)+"Todos os checkpoints (inclui origens removidas)")
-			case "schema":
-				fmt.Fprintf(&b, "%s%s %s\n", cursor(i, m.cursor), accordion(m.openTables[entry.schema]), entry.schema)
-			case "table":
-				fmt.Fprintln(&b, cursor(i, m.cursor)+"  "+m.tables[entry.index].Name)
-			}
-		}
-	case "checkpoints":
-		fmt.Fprintln(&b, "Checkpoints (Enter compara, c cria, d exclui, Esc volta)")
-		if m.pending == "table" {
-			fmt.Fprintf(&b, "Tabela: %s.%s\n", m.selected.Schema, m.selected.Name)
-		}
-		if len(m.checkpoints) == 0 {
-			fmt.Fprintln(&b, "Nenhum checkpoint.")
-		}
-		for i, entry := range m.entries() {
-			if entry.kind == "schema" {
-				fmt.Fprintf(&b, "%s%s %s\n", cursor(i, m.cursor), accordion(m.openAll[entry.schema]), entry.schema)
-				continue
-			}
-			c := m.checkpoints[entry.index]
-			name := c.Schema + "." + c.Table
-			if m.pending == "all" {
-				name = "  " + c.Table
-			}
-			fmt.Fprintf(&b, "%s%s  %s  %s\n", cursor(i, m.cursor), name, c.Created.Local().Format("2006-01-02 15:04:05"), c.ID)
-		}
-	case "target":
-		fmt.Fprintf(&b, "Comparar %s com (Enter seleciona, Esc volta):\n", m.old.ID)
-		fmt.Fprintln(&b, cursor(0, m.cursor)+"Estado atual")
-		for i, c := range m.checkpoints {
-			fmt.Fprintf(&b, "%s%s.%s  %s  %s\n", cursor(i+1, m.cursor), c.Schema, c.Table, c.Created.Local().Format("2006-01-02 15:04:05"), c.ID)
-		}
-	case "confirm":
-		fmt.Fprintf(&b, "Excluir checkpoint %s de %s.%s? (s/n)\n", m.old.ID, m.old.Schema, m.old.Table)
-	case "results":
-		fmt.Fprintln(&b, "Comparação: origem → destino. Sessão de leitura aberta até sair.")
-		fmt.Fprintln(&b, "1/2/3 categorias; ←/→ página; ↑/↓ rolam; Esc volta")
-		labels := []string{"Criações", "Exclusões", "Atualizações"}
-		for i, label := range labels {
-			mark := " "
-			if m.filters[i] {
-				mark = "x"
-			}
-			fmt.Fprintf(&b, "[%s] %d %s: %d   ", mark, i+1, label, m.comp.counts[i])
-		}
-		fmt.Fprintf(&b, "\nPágina %d (20 por categoria)\n", m.page+1)
-		for i, label := range labels {
-			if !m.filters[i] {
-				continue
-			}
-			fmt.Fprintf(&b, "\n%s:\n", label)
-			for _, r := range m.results[i] {
-				fmt.Fprintln(&b, formatRow(r, i, m.comp.key, m.comp.cols))
-			}
-		}
-	}
-	view := b.String()
-	if (m.screen == "tables" || m.screen == "checkpoints" || m.screen == "target") && m.height > 5 {
-		lines := strings.Split(view, "\n")
-		header := 3
-		if m.message != "" {
-			header += 2
-		}
-		if m.screen == "checkpoints" && m.pending == "table" {
-			header++
-		}
-		if len(lines) > header && len(lines) > m.height {
-			body := lines[header:]
-			available := m.height - header - 1
-			selectedLine := 0
-			for i, line := range body {
-				if strings.HasPrefix(line, "> ") {
-					selectedLine = i
-					break
-				}
-			}
-			start := selectedLine - available + 1
-			if start < 0 {
-				start = 0
-			}
-			if start > len(body)-1 {
-				start = len(body) - 1
-			}
-			end := start + available
-			if end > len(body) {
-				end = len(body)
-			}
-			return strings.Join(append(lines[:header], body[start:end]...), "\n")
-		}
-	}
-	if m.screen == "results" && m.height > 0 {
-		lines := strings.Split(view, "\n")
-		if len(lines) > 4 {
-			header := lines[:4]
-			body := lines[4:]
-			start := m.scroll
-			if start > len(body)-1 {
-				start = len(body) - 1
-			}
-			available := m.height - len(header) - 1
-			if available < 1 {
-				available = 1
-			}
-			end := start + available
-			if end > len(body) {
-				end = len(body)
-			}
-			return strings.Join(append(header, body[start:end]...), "\n")
-		}
-	}
-	return view
-}
 func accordion(open bool) string {
 	if open {
 		return "▼"
 	}
 	return "▶"
+}
+func checkpointMetadata(label string, c *checkpoint) []string {
+	if c == nil {
+		return []string{label + ": Estado atual", "ID: —", "Criado: —"}
+	}
+	return []string{label + ":", "ID: " + c.ID, "Criado: " + c.Created.Local().Format("2006-01-02 15:04:05")}
+}
+func clipLines(lines []string, selected, height int) []string {
+	if height < 1 {
+		return nil
+	}
+	if len(lines) <= height {
+		return lines
+	}
+	start := selected - height + 1
+	if start < 0 {
+		start = 0
+	}
+	if start > len(lines)-height {
+		start = len(lines) - height
+	}
+	return lines[start : start+height]
+}
+func (m model) View() string {
+	if m.width < 30 || m.height < 8 {
+		return "Terminal pequeno demais (mínimo: 30 colunas × 8 linhas)."
+	}
+	widths := []int{m.width / 4, m.width / 3, 0}
+	widths[2] = m.width - widths[0] - widths[1]
+	height := m.height - 5
+	if height < 3 {
+		height = 3
+	}
+	var left, mid, right []string
+	for i, e := range m.entries() {
+		if e.kind == "schema" {
+			left = append(left, cursor(i, m.tableCursor)+accordion(m.openTables[e.schema])+" "+e.schema)
+		} else {
+			t := m.tables[e.index]
+			mark := ""
+			if m.hasTable && m.selected == t {
+				mark = " *"
+			}
+			prefix := cursor(i, m.tableCursor) + "  "
+			suffix := fmt.Sprintf(" (%d)%s", m.counts[t], mark)
+			available := max(0, widths[0]-2-ansi.StringWidth(prefix)-ansi.StringWidth(suffix))
+			left = append(left, prefix+ansi.Truncate(t.Name, available, "…")+suffix)
+		}
+	}
+	left = clipLines(left, m.tableCursor, height-3)
+	if !m.hasTable {
+		mid = append(mid, "Selecione uma tabela.")
+	} else {
+		mid = append(mid, m.selected.Schema+"."+m.selected.Name)
+		if m.source == nil {
+			mid = append(mid, cursor(0, m.checkpointCursor)+"Criar checkpoint")
+			if len(m.checkpoints) == 0 {
+				mid = append(mid, "Nenhum checkpoint.")
+			}
+			for i, c := range m.checkpoints {
+				mid = append(mid, cursor(i+1, m.checkpointCursor)+c.Created.Local().Format("2006-01-02 15:04:05")+" "+c.ID)
+			}
+		} else {
+			mid = append(mid, checkpointMetadata("Origem", m.source)...)
+			if m.comp != nil {
+				mid = append(mid, checkpointMetadata("Destino", m.destinationCheckpoint)...)
+			} else {
+				mid = append(mid, "Escolha o destino (Enter)", cursor(0, m.checkpointCursor)+"Estado atual")
+				for i, c := range m.destinations() {
+					mid = append(mid, cursor(i+1, m.checkpointCursor)+c.Created.Local().Format("2006-01-02 15:04:05")+" "+c.ID)
+				}
+			}
+		}
+	}
+	midSelected := m.checkpointCursor + 1
+	if m.source != nil {
+		midSelected += 4
+		if m.comp != nil {
+			midSelected = 0
+		}
+	}
+	mid = clipLines(mid, midSelected, height-3)
+	if m.comp == nil {
+		right = append(right, "Selecione origem e destino.")
+	} else {
+		labels := []string{"Criações", "Exclusões", "Atualizações"}
+		for i, l := range labels {
+			mark := " "
+			if m.filters[i] {
+				mark = "x"
+			}
+			right = append(right, fmt.Sprintf("[%s] %d %s: %d", mark, i+1, l, m.comp.counts[i]))
+		}
+		right = append(right, fmt.Sprintf("Página %d · leitura aberta", m.page+1))
+		var detail []string
+		for i, l := range labels {
+			if m.filters[i] {
+				detail = append(detail, l+":")
+				for _, r := range m.results[i] {
+					detail = append(detail, strings.Split(ansi.Hardwrap(formatRow(r, i, m.comp.key, m.comp.cols), max(1, widths[2]-2), true), "\n")...)
+				}
+			}
+		}
+		available := height - 3 - len(right)
+		if available > 0 {
+			start := m.scroll
+			if start > len(detail) {
+				start = len(detail)
+			}
+			end := start + available
+			if end > len(detail) {
+				end = len(detail)
+			}
+			right = append(right, detail[start:end]...)
+		}
+	}
+	panel := func(title string, lines []string, width int, active bool) string {
+		style := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(width - 2).Height(height - 2).MaxWidth(width).MaxHeight(height)
+		if active {
+			style = style.BorderForeground(lipgloss.Color("12"))
+		}
+		// Every logical item must occupy exactly one terminal line; wrapping would
+		// make the cursor and the clipped viewport disagree.
+		fit := func(s string) string {
+			s = strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", `\t`).Replace(s)
+			return ansi.Truncate(s, width-2, "…")
+		}
+		for i := range lines {
+			lines[i] = fit(lines[i])
+		}
+		return style.Render(fit(title) + "\n" + strings.Join(lines, "\n"))
+	}
+	body := lipgloss.JoinHorizontal(lipgloss.Top, panel("Schemas / tabelas", left, widths[0], m.focus == 0), panel("Checkpoints", mid, widths[1], m.focus == 1), panel("Resultados", right, widths[2], m.focus == 2))
+	help := "Tab: painel · ↑/↓: navegar · Enter: selecionar · d: excluir · Esc: voltar · q: sair"
+	if m.focus == 2 {
+		help = "Tab: painel · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar"
+	}
+	status := m.message
+	if m.busy {
+		status = "Operação em andamento; Esc cancela. " + status
+	}
+	if m.confirming {
+		status = "Excluir checkpoint selecionado? (s/n)"
+	}
+	return ansi.Truncate("Fast BD Checkpoint — "+m.connection, m.width, "") + "\n" + body + "\n" + ansi.Truncate(help, m.width, "") + "\n" + ansi.Truncate(status, m.width, "")
 }
 func formatRow(r resultRow, kind int, key []string, cols []column) string {
 	if kind == 0 && r.New != nil {

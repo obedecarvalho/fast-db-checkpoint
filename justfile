@@ -27,5 +27,5 @@ check: fmt-check vet test
 
 # Run the application with optional flags and a directory.
 run *args:
-    go run . "$@"
+    @go run . "$@"
 set positional-arguments

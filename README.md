@@ -14,9 +14,10 @@ O usuário precisa de permissão para criar o schema e suas tabelas, ler as tabe
 
 ## Navegação
 
-- Use as setas e Enter para expandir ou recolher schemas, escolher uma tabela ou listar todos os checkpoints, inclusive os de tabelas removidas. Os schemas começam recolhidos.
-- Na lista da tabela, `c` cria um checkpoint. `d` exclui após confirmação. Enter escolhe o checkpoint anterior e depois o estado atual ou outro checkpoint como posterior.
-- Na comparação, `1`, `2` e `3` ativam ou desativam categorias; esquerda/direita mudam de página e cima/baixo rolam os detalhes. Esc volta; `q` sai. Esc cancela operações em andamento.
+- A interface tem três painéis: schemas e tabelas, checkpoints e resultados. Use Tab ou Shift+Tab para mudar de painel.
+- No primeiro painel, use as setas e Enter para expandir ou recolher schemas e selecionar uma tabela. Cada tabela mostra sua quantidade de checkpoints; os schemas começam recolhidos.
+- No segundo painel, selecione **Criar checkpoint** ou escolha um checkpoint da lista. Enter em um checkpoint inicia a comparação; selecione depois o estado atual ou outro checkpoint como destino. Use `d` sobre um checkpoint para excluí-lo após confirmação. Esc volta à etapa anterior.
+- No painel de resultados, `1`, `2` e `3` ativam ou desativam categorias; esquerda/direita mudam de página e cima/baixo rolam os detalhes. Esc fecha a comparação; `q` sai. Esc cancela operações em andamento.
 
 Tabelas precisam ter chave primária. Mudanças na chave dos registros são apresentadas como exclusão e criação. A comparação exige a mesma estrutura e chave primária nos dois estados e operadores PostgreSQL apropriados para igualdade e ordenação. Alterações em `NULL` são consideradas. A tela de resultados mantém uma transação de leitura aberta para garantir consistência até ser fechada. A associação da origem usa apenas schema e nome.
 

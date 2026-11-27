@@ -55,6 +55,23 @@ AND NOT c.relispartition ORDER BY 1,2`)
 	}
 	return out, rows.Err()
 }
+func (s *store) checkpointCounts(ctx context.Context) (map[table]int64, error) {
+	rows, err := s.conn.Query(ctx, `SELECT source_schema, source_table, count(*) FROM fast_bd_checkpoint.checkpoints GROUP BY source_schema, source_table`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[table]int64)
+	for rows.Next() {
+		var t table
+		var count int64
+		if err = rows.Scan(&t.Schema, &t.Name, &count); err != nil {
+			return nil, err
+		}
+		counts[t] = count
+	}
+	return counts, rows.Err()
+}
 func (s *store) checkpoints(ctx context.Context, t *table) ([]checkpoint, error) {
 	q := `SELECT id,source_schema,source_table,created_at,columns,key_columns FROM fast_bd_checkpoint.checkpoints`
 	var args []any

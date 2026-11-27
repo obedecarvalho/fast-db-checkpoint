@@ -67,6 +67,10 @@ func TestIntegration(t *testing.T) {
 	if err = s.create(ctx, tb); err != nil {
 		t.Fatal(err)
 	}
+	counts, err := s.checkpointCounts(ctx)
+	if err != nil || counts[tb] != 1 {
+		t.Fatalf("contagem: %v, erro: %v", counts[tb], err)
+	}
 	cps, err := s.checkpoints(ctx, &tb)
 	if err != nil || len(cps) != 1 {
 		t.Fatalf("checkpoints: %v %v", cps, err)
