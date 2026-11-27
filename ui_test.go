@@ -103,17 +103,55 @@ func TestComparisonMetadata(t *testing.T) {
 	m.hasTable = true
 	m.selected = table{"alpha", "dados"}
 	m.source = &checkpoint{ID: "cp_origem", Schema: "alpha", Table: "dados", Created: time.Date(2024, 1, 2, 12, 0, 0, 0, time.Local), Key: []string{"id"}}
-	if view := m.View(); !strings.Contains(view, "Origem:") || !strings.Contains(view, "Criado: 2024-01-02 12:00:00") || !strings.Contains(view, "ID: cp_origem") {
+	if view := m.View(); !strings.Contains(view, "Origem: cp_origem") || !strings.Contains(view, "Criado: 2024-01-02 12:00:00") || strings.Contains(view, "ID:") {
 		t.Fatal(view)
 	}
 	m.comp = &comparison{}
 	m.destinationCheckpoint = &checkpoint{ID: "cp_destino", Schema: "alpha", Table: "dados", Created: time.Date(2024, 1, 3, 12, 0, 0, 0, time.Local), Key: []string{"id"}}
-	if view := m.View(); !strings.Contains(view, "Destino:") || !strings.Contains(view, "Criado: 2024-01-03 12:00:00") || strings.Count(view, "Criado:") != 2 || !strings.Contains(view, "ID: cp_destino") {
+	if view := m.View(); !strings.Contains(view, "Destino: cp_destino") || !strings.Contains(view, "Criado: 2024-01-03 12:00:00") || strings.Count(view, "Criado:") != 2 {
 		t.Fatal(view)
 	}
 	m.destinationCheckpoint = nil
 	if view := m.View(); !strings.Contains(view, "Destino: Estado atual") || !strings.Contains(view, "Criado: —") {
 		t.Fatal(view)
+	}
+}
+
+func TestComparisonResultsZoom(t *testing.T) {
+	m := newModel(nil, "test")
+	m.width, m.height, m.focus = 80, 20, 2
+	m.comp = &comparison{}
+	value := `{"texto":"conteúdo longo para aproveitar a largura do painel de resultados"}`
+	m.results[0] = []resultRow{{New: &value}}
+	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}}
+	updated, cmd := m.Update(key)
+	m = updated.(model)
+	if !m.resultsZoom || cmd != nil {
+		t.Fatal("zoom não ativado ou carregamento desnecessário")
+	}
+	view := m.View()
+	if strings.Contains(view, "Schemas / tabelas") || strings.Contains(view, "Checkpoints") || !strings.Contains(view, "Resultados") || !strings.Contains(view, value) {
+		t.Fatal(view)
+	}
+	for _, tab := range []tea.KeyMsg{{Type: tea.KeyTab}, {Type: tea.KeyShiftTab}} {
+		updated, _ = m.Update(tab)
+		m = updated.(model)
+		if m.focus != 2 {
+			t.Fatal("foco mudou para painel oculto")
+		}
+	}
+	updated, _ = m.Update(key)
+	m = updated.(model)
+	if m.resultsZoom || !strings.Contains(m.View(), "Schemas / tabelas") || !strings.Contains(m.View(), "Checkpoints") {
+		t.Fatal("painéis não restaurados")
+	}
+	updated, _ = m.Update(key)
+	m = updated.(model)
+	// A comparison without a transaction is sufficient to verify cleanup state.
+	m.comp = nil
+	m.closeComparison()
+	if m.resultsZoom {
+		t.Fatal("zoom persistiu após fechar a comparação")
 	}
 }
 

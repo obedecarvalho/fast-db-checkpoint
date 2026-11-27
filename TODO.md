@@ -1,4 +1,3 @@
 - permitir restauracao de checkpoints
 - permitir configuração de SSL/TLS na conexão
-- busca fuzzy por nome da schema/tabela
 - zoom na tabela de comparacao

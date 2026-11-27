@@ -48,6 +48,7 @@ type model struct {
 	destinationCheckpoint *checkpoint
 	confirming            bool
 	comp                  *comparison
+	resultsZoom           bool
 	results               [3][]resultRow
 	filters               [3]bool
 	page, scroll          int
@@ -117,6 +118,7 @@ func (m *model) closeComparison() {
 	m.results = [3][]resultRow{}
 	m.page = 0
 	m.scroll = 0
+	m.resultsZoom = false
 	m.destinationCheckpoint = nil
 }
 func (m model) entries() []listEntry {
@@ -251,10 +253,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key == "tab" {
+			if m.resultsZoom {
+				return m, nil
+			}
 			m.focus = (m.focus + 1) % 3
 			return m, nil
 		}
 		if key == "shift+tab" {
+			if m.resultsZoom {
+				return m, nil
+			}
 			m.focus = (m.focus + 2) % 3
 			return m, nil
 		}
@@ -369,6 +377,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			switch key {
+			case "z":
+				m.resultsZoom = !m.resultsZoom
 			case "up", "k":
 				if m.scroll > 0 {
 					m.scroll--
@@ -418,10 +428,11 @@ func accordion(open bool) string {
 	return "▶"
 }
 func checkpointMetadata(label string, c *checkpoint) []string {
+	createdStyle := lipgloss.NewStyle().Faint(true)
 	if c == nil {
-		return []string{label + ": Estado atual", "ID: —", "Criado: —"}
+		return []string{label + ": Estado atual", createdStyle.Render("Criado: —")}
 	}
-	return []string{label + ":", "ID: " + c.ID, "Criado: " + c.Created.Local().Format("2006-01-02 15:04:05")}
+	return []string{label + ": " + c.ID, createdStyle.Render("Criado: " + c.Created.Local().Format("2006-01-02 15:04:05"))}
 }
 func clipLines(lines []string, selected, height int) []string {
 	if height < 1 {
@@ -445,6 +456,9 @@ func (m model) View() string {
 	}
 	widths := []int{m.width / 4, m.width / 3, 0}
 	widths[2] = m.width - widths[0] - widths[1]
+	if m.resultsZoom && m.comp != nil {
+		widths[2] = m.width
+	}
 	height := m.height - 5
 	if height < 3 {
 		height = 3
@@ -495,7 +509,7 @@ func (m model) View() string {
 	}
 	midSelected := m.checkpointCursor + 1
 	if m.source != nil {
-		midSelected += 4
+		midSelected += 3
 		if m.comp != nil {
 			midSelected = 0
 		}
@@ -551,7 +565,12 @@ func (m model) View() string {
 		}
 		return style.Render(fit(title) + "\n" + strings.Join(lines, "\n"))
 	}
-	body := lipgloss.JoinHorizontal(lipgloss.Top, panel("Schemas / tabelas", left, widths[0], m.focus == 0), panel("Checkpoints", mid, widths[1], m.focus == 1), panel("Resultados", right, widths[2], m.focus == 2))
+	var body string
+	if m.resultsZoom && m.comp != nil {
+		body = panel("Resultados", right, widths[2], true)
+	} else {
+		body = lipgloss.JoinHorizontal(lipgloss.Top, panel("Schemas / tabelas", left, widths[0], m.focus == 0), panel("Checkpoints", mid, widths[1], m.focus == 1), panel("Resultados", right, widths[2], m.focus == 2))
+	}
 	help := "Tab: painel · ↑/↓: navegar · Enter: selecionar · Esc: voltar · q: sair"
 	if m.focus == 0 {
 		filter := "com checkpoint"
@@ -564,7 +583,10 @@ func (m model) View() string {
 		help = "Tab: painel · ↑/↓: navegar · Enter: selecionar · d: excluir · Esc: voltar · q: sair"
 	}
 	if m.focus == 2 {
-		help = "Tab: painel · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar"
+		help = "z: zoom · Tab: painel · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar"
+		if m.resultsZoom {
+			help = "z: restaurar · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar"
+		}
 	}
 	status := m.message
 	if m.tableSearch != "" || m.searchingTables {
