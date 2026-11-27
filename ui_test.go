@@ -8,8 +8,52 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 )
+
+func TestResultTablesAndDetails(t *testing.T) {
+	m := newModel(nil, "test")
+	m.comp = &comparison{key: []string{"id"}, cols: []column{{Name: "id"}, {Name: "nome"}}}
+	old, newer := `{"id":1,"nome":null}`, `{"id":1,"nome":"José"}`
+	m.results[0] = []resultRow{{New: &newer}}
+	m.results[2] = []resultRow{{Old: &old, New: &newer, Changed: []bool{false, true}}}
+	lines := strings.Join(m.resultLines(), "\n")
+	for _, value := range []string{"┌────┬", "│ id │ nome", `│ 1  │ "José"`, "├────┼", "└────┴", "coluna", "anterior", `nome   │ null`, `"José"`} {
+		if !strings.Contains(lines, value) {
+			t.Fatalf("tabela sem %q:\n%s", value, lines)
+		}
+	}
+	m.focus = 2
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")})
+	m = updated.(model)
+	if !m.resultsDetails || !strings.Contains(strings.Join(m.resultDetailLines(200), "\n"), old) {
+		t.Fatal("detalhes não exibem o registro anterior")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")})
+	m = updated.(model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if updated.(model).horizontal == 0 {
+		t.Fatal("rolagem horizontal não avançou")
+	}
+}
+
+func TestResultFiltersUseNewShortcuts(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	m := newModel(nil, "test")
+	m.comp = &comparison{counts: [3]int64{1, 2, 3}}
+	m.focus, m.resultsZoom = 2, true
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	m = updated.(model)
+	if cmd == nil || m.filters[1] || !m.filters[0] || !m.filters[2] {
+		t.Fatal("atalho d deve desativar somente o filtro de exclusões")
+	}
+	view := m.View()
+	plain := ansi.Strip(view)
+	if !strings.Contains(plain, "[I]nsert: 1 [D]elete: 2 [U]pdate: 3") || !strings.Contains(view, "\x1b[9m") || strings.Contains(plain, "leitura aberta") {
+		t.Fatalf("filtros inesperados:\n%q", view)
+	}
+}
 
 func TestTableCursorRemainsVisible(t *testing.T) {
 	m := newModel(nil, "test")

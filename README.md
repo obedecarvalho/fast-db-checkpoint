@@ -17,7 +17,9 @@ O usuário precisa de permissão para criar o schema e suas tabelas, ler as tabe
 - A interface tem três painéis: schemas e tabelas, checkpoints e resultados. Use Tab ou Shift+Tab para mudar de painel.
 - No primeiro painel, use as setas e Enter para expandir ou recolher schemas e selecionar uma tabela. Cada tabela mostra sua quantidade de checkpoints; os schemas começam recolhidos.
 - No segundo painel, selecione **Criar checkpoint** ou escolha um checkpoint da lista. Enter em um checkpoint inicia a comparação; selecione depois o estado atual ou outro checkpoint como destino. O checkpoint de origem permanece na lista, mas fica indisponível como destino. Use `d` sobre um checkpoint para excluí-lo após confirmação. Esc volta à etapa anterior.
-- No painel de resultados, `z` expande ou restaura o painel, ocultando ou exibindo os outros dois; `1`, `2` e `3` ativam ou desativam categorias; esquerda/direita mudam de página e cima/baixo rolam os detalhes. Esc fecha a comparação; `q` sai. Esc cancela operações em andamento.
+- No painel de resultados, `z` expande ou restaura o painel; `i`, `d` e `u` ativam ou desativam os filtros de inserções, exclusões e atualizações; esquerda/direita mudam de página e cima/baixo rolam os resultados. `[` e `]` rolam a tabela horizontalmente; `v` alterna para os registros completos, com quebra de linha. Esc fecha a comparação; `q` sai. Esc cancela operações em andamento.
+
+Resultados são apresentados em tabelas por categoria. Atualizações mostram uma linha por coluna alterada, com chave, valor anterior e novo. Os valores usam representação JSON, incluindo `null` e aspas em textos. Cada página contém até 20 registros por categoria.
 
 Tabelas precisam ter chave primária. Mudanças na chave dos registros são apresentadas como exclusão e criação. A comparação exige a mesma estrutura e chave primária nos dois estados e operadores PostgreSQL apropriados para igualdade e ordenação. Alterações em `NULL` são consideradas. A tela de resultados mantém uma transação de leitura aberta para garantir consistência até ser fechada. A associação da origem usa apenas schema e nome.
 

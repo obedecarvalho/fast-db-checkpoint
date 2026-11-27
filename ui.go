@@ -49,9 +49,11 @@ type model struct {
 	confirming            bool
 	comp                  *comparison
 	resultsZoom           bool
+	resultsDetails        bool
 	results               [3][]resultRow
 	filters               [3]bool
 	page, scroll          int
+	horizontal            int
 	focus, width, height  int
 	busy                  bool
 	cancel                context.CancelFunc
@@ -118,7 +120,9 @@ func (m *model) closeComparison() {
 	m.results = [3][]resultRow{}
 	m.page = 0
 	m.scroll = 0
+	m.horizontal = 0
 	m.resultsZoom = false
+	m.resultsDetails = false
 	m.destinationCheckpoint = nil
 }
 func (m model) entries() []listEntry {
@@ -379,14 +383,42 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch key {
 			case "z":
 				m.resultsZoom = !m.resultsZoom
+			case "v":
+				m.resultsDetails = !m.resultsDetails
+				m.scroll = 0
+				m.horizontal = 0
 			case "up", "k":
 				if m.scroll > 0 {
 					m.scroll--
 				}
 			case "down", "j":
-				m.scroll++
-			case "1", "2", "3":
-				i := int(key[0] - '1')
+				width := m.width - m.width/4 - m.width/3
+				if m.resultsZoom {
+					width = m.width
+				}
+				lines := m.resultLines()
+				if m.resultsDetails {
+					lines = m.resultDetailLines(max(1, width-2))
+				}
+				if m.scroll < len(lines)-1 {
+					m.scroll++
+				}
+			case "[":
+				if !m.resultsDetails {
+					m.horizontal = max(0, m.horizontal-8)
+				}
+			case "]":
+				if m.resultsDetails {
+					break
+				}
+				lines := m.resultLines()
+				widest := 0
+				for _, line := range lines {
+					widest = max(widest, ansi.StringWidth(line))
+				}
+				m.horizontal = min(m.horizontal+8, max(0, widest-1))
+			case "i", "d", "u":
+				i := strings.Index("idu", key)
 				m.filters[i] = !m.filters[i]
 				m.page = 0
 				m.scroll = 0
@@ -522,23 +554,19 @@ func (m model) View() string {
 	if m.comp == nil {
 		right = append(right, "Selecione origem e destino.")
 	} else {
-		labels := []string{"Criações", "Exclusões", "Atualizações"}
-		for i, l := range labels {
-			mark := " "
-			if m.filters[i] {
-				mark = "x"
+		labels := []string{"[I]nsert", "[D]elete", "[U]pdate"}
+		var filters []string
+		for i, label := range labels {
+			text := fmt.Sprintf("%s: %d", label, m.comp.counts[i])
+			if !m.filters[i] {
+				text = lipgloss.NewStyle().Strikethrough(true).Render(text)
 			}
-			right = append(right, fmt.Sprintf("[%s] %d %s: %d", mark, i+1, l, m.comp.counts[i]))
+			filters = append(filters, text)
 		}
-		right = append(right, fmt.Sprintf("Página %d · leitura aberta", m.page+1))
-		var detail []string
-		for i, l := range labels {
-			if m.filters[i] {
-				detail = append(detail, l+":")
-				for _, r := range m.results[i] {
-					detail = append(detail, strings.Split(ansi.Hardwrap(formatRow(r, i, m.comp.key, m.comp.cols), max(1, widths[2]-2), true), "\n")...)
-				}
-			}
+		right = append(right, strings.Join(filters, " "), fmt.Sprintf("Página %d", m.page+1))
+		detail := m.resultLines()
+		if m.resultsDetails {
+			detail = m.resultDetailLines(max(1, widths[2]-2))
 		}
 		available := height - 3 - len(right)
 		if available > 0 {
@@ -550,7 +578,9 @@ func (m model) View() string {
 			if end > len(detail) {
 				end = len(detail)
 			}
-			right = append(right, detail[start:end]...)
+			for _, line := range detail[start:end] {
+				right = append(right, ansi.Cut(line, m.horizontal, m.horizontal+max(1, widths[2]-2)))
+			}
 		}
 	}
 	panel := func(title string, lines []string, width int, active bool) string {
@@ -609,9 +639,9 @@ func (m model) View() string {
 	case m.focus == 1 && m.comp != nil:
 		help = "Esc: voltar · Tab: painel · q: sair"
 	case m.focus == 2 && m.comp != nil:
-		help = "z: zoom · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar · Tab: painel · q: sair"
+		help = "z: zoom · v: detalhes · i/d/u: filtros · ←/→: página · ↑/↓: rolar · [/]: horizontal · Esc: fechar"
 		if m.resultsZoom {
-			help = "z: restaurar · 1/2/3: filtros · ←/→: página · ↑/↓: rolar · Esc: fechar · q: sair"
+			help = "z: restaurar · v: detalhes · i/d/u: filtros · ←/→: página · ↑/↓: rolar · [/]: horizontal · Esc: fechar"
 		}
 	}
 	status := m.message
@@ -629,6 +659,143 @@ func (m model) View() string {
 	}
 	return ansi.Truncate("Fast BD Checkpoint — "+m.connection, m.width, "") + "\n" + body + "\n" + ansi.Truncate(help, m.width, "") + "\n" + ansi.Truncate(status, m.width, "")
 }
+
+func (m model) resultDetailLines(width int) []string {
+	labels := []string{"Criações", "Exclusões", "Atualizações"}
+	var lines []string
+	sectionStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
+	emptyStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
+	for i, label := range labels {
+		if !m.filters[i] {
+			continue
+		}
+		lines = append(lines, sectionStyle.Render(label+":"))
+		if len(m.results[i]) == 0 {
+			lines = append(lines, emptyStyle.Render("(nenhum resultado nesta página)"))
+		}
+		for _, row := range m.results[i] {
+			if row.Old != nil {
+				lines = append(lines, strings.Split(ansi.Hardwrap("Anterior: "+*row.Old, width, true), "\n")...)
+			}
+			if row.New != nil {
+				lines = append(lines, strings.Split(ansi.Hardwrap("Novo: "+*row.New, width, true), "\n")...)
+			}
+		}
+	}
+	return lines
+}
+
+// resultLines builds one table per enabled category. Values stay intact so
+// horizontal scrolling can reveal even cells wider than the terminal.
+func (m model) resultLines() []string {
+	if m.comp == nil {
+		return nil
+	}
+	labels := []string{"Criações", "Exclusões", "Atualizações"}
+	var lines []string
+	sectionStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
+	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14"))
+	emptyStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
+	for kind, label := range labels {
+		if !m.filters[kind] {
+			continue
+		}
+		lines = append(lines, sectionStyle.Render(label+":"))
+		var header []string
+		if kind == 2 {
+			header = append(header, m.comp.key...)
+			header = append(header, "coluna", "anterior", "novo")
+		} else {
+			for _, col := range m.comp.cols {
+				header = append(header, col.Name)
+			}
+		}
+		if len(header) == 0 {
+			header = []string{"valor"}
+		}
+		var rows [][]string
+		for _, r := range m.results[kind] {
+			var old, newer map[string]json.RawMessage
+			if r.Old != nil {
+				_ = json.Unmarshal([]byte(*r.Old), &old)
+			}
+			if r.New != nil {
+				_ = json.Unmarshal([]byte(*r.New), &newer)
+			}
+			if kind == 2 {
+				for i, col := range m.comp.cols {
+					if i >= len(r.Changed) || !r.Changed[i] {
+						continue
+					}
+					var row []string
+					for _, key := range m.comp.key {
+						row = append(row, resultValue(old[key]))
+					}
+					row = append(row, col.Name, resultValue(old[col.Name]), resultValue(newer[col.Name]))
+					rows = append(rows, row)
+				}
+			} else {
+				values := newer
+				raw := r.New
+				if kind == 1 {
+					values, raw = old, r.Old
+				}
+				var row []string
+				for _, col := range m.comp.cols {
+					row = append(row, resultValue(values[col.Name]))
+				}
+				if len(row) == 0 {
+					if raw == nil {
+						row = []string{"(linha indisponível)"}
+					} else {
+						row = []string{*raw}
+					}
+				}
+				rows = append(rows, row)
+			}
+		}
+		widths := make([]int, len(header))
+		for i, value := range header {
+			widths[i] = ansi.StringWidth(value)
+		}
+		for _, row := range rows {
+			for i, value := range row {
+				widths[i] = max(widths[i], ansi.StringWidth(value))
+			}
+		}
+		format := func(row []string) string {
+			cells := make([]string, len(row))
+			for i, value := range row {
+				cells[i] = " " + value + strings.Repeat(" ", widths[i]-ansi.StringWidth(value)) + " "
+			}
+			return "│" + strings.Join(cells, "│") + "│"
+		}
+		border := func(left, middle, right string) string {
+			parts := make([]string, len(widths))
+			for i, width := range widths {
+				parts[i] = strings.Repeat("─", width+2)
+			}
+			return left + strings.Join(parts, middle) + right
+		}
+		lines = append(lines, border("┌", "┬", "┐"), headerStyle.Render(format(header)))
+		for _, row := range rows {
+			lines = append(lines, border("├", "┼", "┤"), format(row))
+		}
+		lines = append(lines, border("└", "┴", "┘"))
+		if len(rows) == 0 {
+			lines = append(lines, emptyStyle.Render("(nenhum resultado nesta página)"))
+		}
+	}
+	return lines
+}
+
+func resultValue(value json.RawMessage) string {
+	if value == nil {
+		return "(indisponível)"
+	}
+	return string(value)
+}
+
 func formatRow(r resultRow, kind int, key []string, cols []column) string {
 	if kind == 0 && r.New != nil {
 		return "+ " + *r.New
