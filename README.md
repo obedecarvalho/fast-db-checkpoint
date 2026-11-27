@@ -14,7 +14,7 @@ O usuário precisa de permissão para criar o schema e suas tabelas, ler as tabe
 
 ## Navegação
 
-- Use as setas e Enter para escolher uma tabela ou listar todos os checkpoints, inclusive os de tabelas removidas.
+- Use as setas e Enter para expandir ou recolher schemas, escolher uma tabela ou listar todos os checkpoints, inclusive os de tabelas removidas. Os schemas começam recolhidos.
 - Na lista da tabela, `c` cria um checkpoint. `d` exclui após confirmação. Enter escolhe o checkpoint anterior e depois o estado atual ou outro checkpoint como posterior.
 - Na comparação, `1`, `2` e `3` ativam ou desativam categorias; esquerda/direita mudam de página e cima/baixo rolam os detalhes. Esc volta; `q` sai. Esc cancela operações em andamento.
 

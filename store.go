@@ -62,7 +62,11 @@ func (s *store) checkpoints(ctx context.Context, t *table) ([]checkpoint, error)
 		q += ` WHERE source_schema=$1 AND source_table=$2`
 		args = append(args, t.Schema, t.Name)
 	}
-	q += ` ORDER BY created_at DESC,id`
+	if t == nil {
+		q += ` ORDER BY source_schema,source_table,created_at DESC,id`
+	} else {
+		q += ` ORDER BY created_at DESC,id`
+	}
 	rows, err := s.conn.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err

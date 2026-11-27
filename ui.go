@@ -36,6 +36,59 @@ type model struct {
 	pending     string
 	scroll      int
 	height      int
+	openTables  map[string]bool
+	openAll     map[string]bool
+}
+
+type listEntry struct {
+	kind, schema string
+	index        int
+}
+
+func (m model) entries() []listEntry {
+	var entries []listEntry
+	if m.screen == "tables" {
+		entries = append(entries, listEntry{kind: "all"})
+		last := ""
+		for i, t := range m.tables {
+			if i == 0 || t.Schema != last {
+				entries = append(entries, listEntry{kind: "schema", schema: t.Schema})
+				last = t.Schema
+			}
+			if m.openTables[t.Schema] {
+				entries = append(entries, listEntry{kind: "table", index: i})
+			}
+		}
+	} else if m.screen == "checkpoints" {
+		last := ""
+		for i, c := range m.checkpoints {
+			if m.pending == "all" {
+				if i == 0 || c.Schema != last {
+					entries = append(entries, listEntry{kind: "schema", schema: c.Schema})
+					last = c.Schema
+				}
+				if !m.openAll[c.Schema] {
+					continue
+				}
+			}
+			entries = append(entries, listEntry{kind: "checkpoint", index: i})
+		}
+	}
+	return entries
+}
+
+func (m *model) toggleSchema(schema string) {
+	if m.screen == "tables" {
+		if m.openTables == nil {
+			m.openTables = make(map[string]bool)
+		}
+		m.openTables[schema] = !m.openTables[schema]
+	} else {
+		if m.openAll == nil {
+			m.openAll = make(map[string]bool)
+		}
+		m.openAll[schema] = !m.openAll[schema]
+	}
 }
 
 func newModel(db *store, connection string) model {
@@ -194,11 +247,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		length := 0
+		entries := m.entries()
 		switch m.screen {
 		case "tables":
-			length = len(m.tables) + 1
+			length = len(entries)
 		case "checkpoints":
-			length = len(m.checkpoints)
+			length = len(entries)
 		case "target":
 			length = len(m.checkpoints) + 1
 		}
@@ -214,18 +268,31 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			switch m.screen {
 			case "tables":
-				if m.cursor == 0 {
+				if m.cursor >= len(entries) {
+					break
+				}
+				entry := entries[m.cursor]
+				if entry.kind == "schema" {
+					m.toggleSchema(entry.schema)
+					break
+				}
+				if entry.kind == "all" {
 					m.pending = "all"
 					return m, m.loadCheckpoints(true)
 				}
-				if m.cursor-1 < len(m.tables) {
-					m.selected = m.tables[m.cursor-1]
+				if entry.kind == "table" {
+					m.selected = m.tables[entry.index]
 					m.pending = "table"
 					return m, m.loadCheckpoints(false)
 				}
 			case "checkpoints":
-				if m.cursor < len(m.checkpoints) {
-					m.old = m.checkpoints[m.cursor]
+				if m.cursor < len(entries) {
+					entry := entries[m.cursor]
+					if entry.kind == "schema" {
+						m.toggleSchema(entry.schema)
+						break
+					}
+					m.old = m.checkpoints[entry.index]
 					m.screen = "target"
 					m.cursor = 0
 				}
@@ -248,8 +315,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.run("create", func(ctx context.Context) (any, error) { return nil, m.db.create(ctx, t) })
 			}
 		case "d":
-			if m.screen == "checkpoints" && m.cursor < len(m.checkpoints) {
-				m.old = m.checkpoints[m.cursor]
+			if m.screen == "checkpoints" && m.cursor < len(entries) && entries[m.cursor].kind == "checkpoint" {
+				m.old = m.checkpoints[entries[m.cursor].index]
 				m.screen = "confirm"
 			}
 		}
@@ -274,10 +341,16 @@ func (m model) View() string {
 	}
 	switch m.screen {
 	case "tables":
-		fmt.Fprintln(&b, "Tabelas (Enter seleciona, q sai)")
-		fmt.Fprintln(&b, cursor(0, m.cursor)+"Todos os checkpoints (inclui origens removidas)")
-		for i, t := range m.tables {
-			fmt.Fprintln(&b, cursor(i+1, m.cursor)+t.Schema+"."+t.Name)
+		fmt.Fprintln(&b, "Tabelas (Enter abre schema ou seleciona, q sai)")
+		for i, entry := range m.entries() {
+			switch entry.kind {
+			case "all":
+				fmt.Fprintln(&b, cursor(i, m.cursor)+"Todos os checkpoints (inclui origens removidas)")
+			case "schema":
+				fmt.Fprintf(&b, "%s%s %s\n", cursor(i, m.cursor), accordion(m.openTables[entry.schema]), entry.schema)
+			case "table":
+				fmt.Fprintln(&b, cursor(i, m.cursor)+"  "+m.tables[entry.index].Name)
+			}
 		}
 	case "checkpoints":
 		fmt.Fprintln(&b, "Checkpoints (Enter compara, c cria, d exclui, Esc volta)")
@@ -287,8 +360,17 @@ func (m model) View() string {
 		if len(m.checkpoints) == 0 {
 			fmt.Fprintln(&b, "Nenhum checkpoint.")
 		}
-		for i, c := range m.checkpoints {
-			fmt.Fprintf(&b, "%s%s.%s  %s  %s\n", cursor(i, m.cursor), c.Schema, c.Table, c.Created.Local().Format("2006-01-02 15:04:05"), c.ID)
+		for i, entry := range m.entries() {
+			if entry.kind == "schema" {
+				fmt.Fprintf(&b, "%s%s %s\n", cursor(i, m.cursor), accordion(m.openAll[entry.schema]), entry.schema)
+				continue
+			}
+			c := m.checkpoints[entry.index]
+			name := c.Schema + "." + c.Table
+			if m.pending == "all" {
+				name = "  " + c.Table
+			}
+			fmt.Fprintf(&b, "%s%s  %s  %s\n", cursor(i, m.cursor), name, c.Created.Local().Format("2006-01-02 15:04:05"), c.ID)
 		}
 	case "target":
 		fmt.Fprintf(&b, "Comparar %s com (Enter seleciona, Esc volta):\n", m.old.ID)
@@ -333,7 +415,14 @@ func (m model) View() string {
 		if len(lines) > header && len(lines) > m.height {
 			body := lines[header:]
 			available := m.height - header - 1
-			start := m.cursor - available + 1
+			selectedLine := 0
+			for i, line := range body {
+				if strings.HasPrefix(line, "> ") {
+					selectedLine = i
+					break
+				}
+			}
+			start := selectedLine - available + 1
 			if start < 0 {
 				start = 0
 			}
@@ -368,6 +457,12 @@ func (m model) View() string {
 		}
 	}
 	return view
+}
+func accordion(open bool) string {
+	if open {
+		return "▼"
+	}
+	return "▶"
 }
 func formatRow(r resultRow, kind int, key []string, cols []column) string {
 	if kind == 0 && r.New != nil {
